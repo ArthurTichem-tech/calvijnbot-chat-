@@ -558,7 +558,13 @@
           const ev = (raw.match(/^event: (.*)$/m) || [])[1];
           let data = {};
           try { data = JSON.parse((raw.match(/^data: (.*)$/m) || [])[1] || "{}"); } catch {}
-          if (ev === "sources") sources = Array.isArray(data) ? data : [];
+          if (ev === "title" && typeof data.title === "string" && data.title.trim()) {
+            chat.title = data.title.trim();
+            if (!deleted.has(chat.id)) store.save(chat);
+            if (isCurrent(chat)) $("top-title").textContent = chat.title;
+            renderSidebar();
+          }
+          else if (ev === "sources") sources = Array.isArray(data) ? data : [];
           else if (ev === "delta" && typeof data.text === "string") {
             if (!full) { answer.classList.remove("waiting"); answer.classList.add("streaming"); }
             full += data.text; renderMarkdown(answer, full);
