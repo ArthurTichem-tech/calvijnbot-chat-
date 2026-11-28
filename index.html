@@ -281,20 +281,39 @@
   // van de pagina gebruikt alleen list/get/save/remove.
   const store = {
     key: "calvijnbot.chats.v1",
+    max: 100,
     _read() { try { return JSON.parse(localStorage.getItem(this.key)) || []; } catch { return []; } },
-    _write(chats) { try { localStorage.setItem(this.key, JSON.stringify(chats.slice(0, 100))); } catch {} },
+    _write(chats) {
+      chats = chats.slice(0, this.max);
+      // Is de opslag vol, gooi dan steeds het oudste gesprek weg en probeer opnieuw.
+      while (chats.length) {
+        try { localStorage.setItem(this.key, JSON.stringify(chats)); return; }
+        catch { if (chats.length === 1) return; chats = chats.slice(0, -1); }
+      }
+      try { localStorage.setItem(this.key, "[]"); } catch {}
+    },
     list() { return this._read().sort((a, b) => b.updated - a.updated); },
     get(id) { return this._read().find((c) => c.id === id) || null; },
-    save(chat) { const all = this._read().filter((c) => c.id !== chat.id); all.unshift(chat); this._write(all); },
+    save(chat) {
+      const all = this._read().filter((c) => c.id !== chat.id);
+      all.unshift(JSON.parse(JSON.stringify(chat)));
+      this._write(all.sort((a, b) => b.updated - a.updated));
+    },
     remove(id) { this._write(this._read().filter((c) => c.id !== id)); },
   };
 
   const $ = (id) => document.getElementById(id);
   const app = $("app"), thread = $("thread"), scroller = $("scroll"), chatsNav = $("chats");
   const form = $("ask"), input = $("input"), send = $("send");
-  let current = null;   // { id, title, updated, messages: [{ role, content, sources?, notice? }] }
-  let busy = false;
-  let inflight = null;  // { controller } van de vraag die nu loopt
+  const NOTICE_TRUNCATED = "Het antwoord is afgebroken voordat het af was. Typ \"ga verder\" om de rest te krijgen.";
+
+  // Het gesprek dat nu op het scherm staat:
+  // { id, title, updated, messages: [{ role, content, sources?, notice?, error? }] }
+  let current = null;
+  // Antwoorden die nog binnenkomen, per gesprek. Je kunt intussen gewoon van
+  // gesprek wisselen; het antwoord loopt door en wordt bij het juiste gesprek bewaard.
+  const inflight = new Map();   // chatId -> { chat, controller, block }
+  const deleted = new Set();    // gesprekken die tijdens een antwoord zijn verwijderd
 
   function el(tag, cls, text) {
     const n = document.createElement(tag);
@@ -302,6 +321,8 @@
     if (text != null) n.textContent = text;
     return n;
   }
+  const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  const isCurrent = (chat) => current !== null && current.id === chat.id;
 
   // ---------- Zijbalk ----------
   function renderSidebar() {
@@ -309,27 +330,31 @@
     chatsNav.replaceChildren();
     if (!chats.length) { chatsNav.append(el("p", "empty", "Je gesprekken verschijnen hier.")); return; }
     const today = new Date(); today.setHours(0, 0, 0, 0);
-    const groups = [["Vandaag", today.getTime()], ["Afgelopen week", today.getTime() - 6 * 864e5], ["Eerder", 0]];
+    const groups = [["Vandaag", today.getTime()], ["Afgelopen week", today.getTime() - 6 * 864e5], ["Eerder", -Infinity]];
     let gi = 0, list = null;
     for (const c of chats) {
       while (gi < groups.length - 1 && c.updated < groups[gi][1]) { gi++; list = null; }
       if (!list) { chatsNav.append(el("h2", null, groups[gi][0])); list = el("ul"); chatsNav.append(list); }
       const li = el("li", "chat-item" + (current && current.id === c.id ? " active" : ""));
-      const a = el("a", null, c.title);
+      const a = el("a", null, (inflight.has(c.id) ? "… " : "") + c.title);
       a.href = "#" + c.id;
       a.onclick = (e) => { e.preventDefault(); openChat(c.id); closeSide(); };
       const del = el("button", "icon-btn");
       del.type = "button";
       del.setAttribute("aria-label", `Gesprek "${c.title}" verwijderen`);
       del.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
-      del.onclick = () => {
-        if (!confirm(`Gesprek "${c.title}" verwijderen?`)) return;
-        store.remove(c.id);
-        if (current && current.id === c.id) newChat(); else renderSidebar();
-      };
+      del.onclick = () => deleteChat(c);
       li.append(a, del);
       list.append(li);
     }
+  }
+
+  function deleteChat(c) {
+    if (!confirm(`Gesprek "${c.title}" verwijderen?`)) return;
+    const run = inflight.get(c.id);
+    if (run) { deleted.add(c.id); run.controller.abort(); }
+    store.remove(c.id);
+    if (current && current.id === c.id) newChat(); else renderSidebar();
   }
 
   function renderAccount() {
@@ -352,44 +377,53 @@
   $("scrim").onclick = closeSide;
 
   // ---------- Gesprekken ----------
-  // Loopt er nog een antwoord, stop dat dan netjes (het wordt bewaard zover het was).
-  function stopInflight() { if (inflight) inflight.controller.abort(); }
-
-  function newChat() {
-    stopInflight();
-    current = null;
+  function showWelcome() {
     thread.replaceChildren($("welcome-tpl").content.cloneNode(true));
     thread.querySelectorAll(".suggestions button").forEach((b) => b.onclick = () => ask(b.textContent));
+  }
+
+  function newChat() {
+    current = null;
+    showWelcome();
     $("top-title").textContent = "CalvijnBot";
     history.replaceState(null, "", location.pathname + location.search);
     renderSidebar();
+    updateSend();
     input.focus();
   }
 
   function openChat(id) {
-    stopInflight();
-    const chat = store.get(id);
+    const run = inflight.get(id);
+    const chat = run ? run.chat : store.get(id);
     if (!chat) return newChat();
     current = chat;
     thread.replaceChildren();
     for (const m of chat.messages) {
-      if (m.role === "user") addUser(m.content);
-      else {
+      if (m.role === "user") {
+        addUser(m.content);
+        if (m.error) thread.append(el("p", "error", m.error));
+      } else {
         const { block, answer } = addAnswerBlock();
         renderMarkdown(answer, m.content);
         if (m.notice) block.append(el("p", "notice", m.notice));
         renderSources(block, m.sources || []);
       }
     }
+    if (run) thread.append(run.block);   // het antwoord dat nog binnenkomt
     $("top-title").textContent = chat.title;
     history.replaceState(null, "", "#" + chat.id);
     renderSidebar();
+    updateSend();
     scroller.scrollTop = scroller.scrollHeight;
   }
 
   $("new-chat").onclick = () => { newChat(); closeSide(); };
   $("top-new").onclick = newChat;
   $("about-open").onclick = () => $("about").showModal();
+  window.addEventListener("hashchange", () => {
+    const id = location.hash.slice(1);
+    if (id && (!current || current.id !== id)) openChat(id);
+  });
 
   // ---------- Weergave ----------
   function addUser(text) {
@@ -441,8 +475,9 @@
       const inner = el("details");
       inner.append(el("summary", null, s.section === "inleiding" ? `${s.book}, inleiding` : s.ref));
       const page = s.orig_pages && s.orig_pages.length ? `, oorspr. blz. ${s.orig_pages[0]}` : "";
-      inner.append(el("span", "where", `${s.source_file.replace(/\.pdf$/, "")}${page}`));
-      inner.append(el("blockquote", null, s.excerpt.trim() + (s.excerpt.length >= 700 ? " …" : "")));
+      inner.append(el("span", "where", `${(s.source_file || "").replace(/\.pdf$/, "")}${page}`));
+      const excerpt = (s.excerpt || "").trim();
+      inner.append(el("blockquote", null, excerpt + (excerpt.length >= 400 ? " …" : "")));
       li.append(inner);
       list.append(li);
     }
@@ -453,45 +488,58 @@
   function autosize() { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 200) + "px"; }
   function nearBottom() { return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 140; }
   function scrollDown(force) { if (force || nearBottom()) scroller.scrollTop = scroller.scrollHeight; }
-  function updateSend() { send.disabled = busy || !input.value.trim(); }
+  function currentBusy() { return !!(current && inflight.has(current.id)); }
+  function updateSend() { send.disabled = currentBusy() || !input.value.trim(); }
 
   input.addEventListener("input", () => { autosize(); updateSend(); });
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); }
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
   });
   form.addEventListener("submit", (e) => { e.preventDefault(); ask(input.value); });
+
+  // Wat naar de server gaat: alleen geslaagde vragen en antwoorden, om en om.
+  function apiMessages(chat) {
+    const out = [];
+    for (const m of chat.messages) {
+      if (m.error) continue;
+      const last = out[out.length - 1];
+      if (last && last.role === m.role) last.content += "\n\n" + m.content;
+      else out.push({ role: m.role, content: m.content });
+    }
+    return out;
+  }
 
   // ---------- Vraag stellen ----------
   async function ask(text) {
     text = (text || "").trim();
-    if (!text || busy) return;
+    if (!text || currentBusy()) return;
     if (!API) { alert("De chat is nog niet gekoppeld aan de server."); return; }
-    busy = true; input.value = ""; autosize(); updateSend();
+    input.value = ""; autosize();
 
-    if (!current) {
-      current = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), title: text.slice(0, 60), updated: Date.now(), messages: [] };
-    }
-    const chat = current;            // dit gesprek, ook als de gebruiker intussen wisselt
-    const controller = new AbortController();
-    inflight = { controller };
-    chat.messages.push({ role: "user", content: text });
+    if (!current) current = { id: newId(), title: text.slice(0, 60), updated: Date.now(), messages: [] };
+    const chat = current;   // dit gesprek, ook als de gebruiker intussen wisselt
+    const userMsg = { role: "user", content: text };
+    chat.messages.push(userMsg);
     chat.updated = Date.now();
     store.save(chat);
-    $("top-title").textContent = chat.title;
-    history.replaceState(null, "", "#" + chat.id);
-    renderSidebar();
 
     addUser(text);
     const { block, answer } = addAnswerBlock();
     answer.classList.add("waiting");
+    const controller = new AbortController();
+    inflight.set(chat.id, { chat, controller, block });
+    $("top-title").textContent = chat.title;
+    history.replaceState(null, "", "#" + chat.id);
+    renderSidebar();
+    updateSend();
     scrollDown(true);
 
-    let full = "", sources = [], finished = false, truncated = false;
+    let full = "", sources = [], finished = false, truncated = false, errorText = null;
     try {
       const res = await fetch(API, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...account.authHeaders() },
-        body: JSON.stringify({ messages: chat.messages.map(({ role, content }) => ({ role, content })) }),
+        body: JSON.stringify({ messages: apiMessages(chat) }),
         signal: controller.signal,
       });
       if (!res.ok) {
@@ -508,45 +556,49 @@
         while ((i = buf.indexOf("\n\n")) >= 0) {
           const raw = buf.slice(0, i); buf = buf.slice(i + 2);
           const ev = (raw.match(/^event: (.*)$/m) || [])[1];
-          const data = JSON.parse((raw.match(/^data: (.*)$/m) || [])[1] || "{}");
-          if (ev === "sources") sources = data;
-          else if (ev === "delta") {
+          let data = {};
+          try { data = JSON.parse((raw.match(/^data: (.*)$/m) || [])[1] || "{}"); } catch {}
+          if (ev === "sources") sources = Array.isArray(data) ? data : [];
+          else if (ev === "delta" && typeof data.text === "string") {
             if (!full) { answer.classList.remove("waiting"); answer.classList.add("streaming"); }
-            full += data.text; renderMarkdown(answer, full); scrollDown();
+            full += data.text; renderMarkdown(answer, full);
+            if (isCurrent(chat)) scrollDown();
           }
           else if (ev === "done") { finished = true; truncated = !!data.truncated; }
-          else if (ev === "error") throw new Error(data.message);
+          else if (ev === "error") throw new Error(data.message || "Er ging iets mis.");
         }
       }
       if (!full) throw new Error("Er kwam geen antwoord. Probeer het opnieuw.");
     } catch (err) {
-      if (!controller.signal.aborted) {
-        if (!full) answer.remove();
-        block.append(el("p", "error", err.message));
-      }
+      errorText = err.name === "AbortError" ? null : err.message;
+      if (!errorText && !full) errorText = "Gestopt voordat er een antwoord was.";
     } finally {
-      inflight = null;
-      busy = false;
-      try {
-        answer.classList.remove("streaming", "waiting");
-        if (full) {
-          const msg = { role: "assistant", content: full, sources };
-          if (!finished || truncated) {
-            msg.notice = "Het antwoord is afgebroken voordat het af was. Typ \"ga verder\" om de rest te krijgen.";
-            if (!controller.signal.aborted) block.append(el("p", "notice", msg.notice));
-          }
-          chat.messages.push(msg);
-          if (!controller.signal.aborted) renderSources(block, sources);
-        } else {
-          chat.messages.pop();   // de vraag zonder antwoord niet bewaren
-        }
-        if (chat.messages.length) { chat.updated = Date.now(); store.save(chat); }
-        else { store.remove(chat.id); if (current === chat) current = null; }
-        renderSidebar();
-      } catch (e) { console.error(e); }
+      inflight.delete(chat.id);
+      answer.classList.remove("streaming", "waiting");
+      if (full) {
+        const msg = { role: "assistant", content: full, sources: compactSources(sources) };
+        if (!finished || truncated) msg.notice = NOTICE_TRUNCATED;
+        chat.messages.push(msg);
+        if (msg.notice) block.append(el("p", "notice", msg.notice));
+        renderSources(block, msg.sources);
+      } else {
+        // Geen antwoord: de vraag blijft staan, met de foutmelding erbij.
+        userMsg.error = errorText;
+        answer.remove();
+        block.append(el("p", "error", errorText));
+      }
+      if (!deleted.has(chat.id)) { chat.updated = Date.now(); store.save(chat); }
+      deleted.delete(chat.id);
+      renderSidebar();
       updateSend();
-      if (current === chat) { input.focus(); scrollDown(); }
+      if (isCurrent(chat)) { input.focus(); scrollDown(); }
     }
+  }
+
+  // Bronnen compact bewaren, zodat de opslag in de browser niet volloopt.
+  function compactSources(sources) {
+    return sources.map(({ ref, book, section, source_file, orig_pages, excerpt }) =>
+      ({ ref, book, section, source_file, orig_pages, excerpt: (excerpt || "").slice(0, 400) }));
   }
 
   // ---------- Start ----------
