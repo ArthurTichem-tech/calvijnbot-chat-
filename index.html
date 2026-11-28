@@ -51,7 +51,8 @@
   /* Calvijns tekst: serif, met een rode beginletter zoals in een oude druk */
   .answer { font-family: var(--serif); font-size: 19px; line-height: 1.68; margin: 0 0 8px; }
   .answer p { margin: 0 0 .9em; }
-  .answer p:first-child::first-letter {
+  .answer h3.sub { font-size: 1em; font-weight: 700; margin: 1.3em 0 .3em; clear: both; }
+  .answer > :first-child:is(p)::first-letter {
     float: left; font-size: 3.35em; line-height: .86; font-weight: 700;
     color: var(--rubric); padding: .06em .09em 0 0;
   }
@@ -228,17 +229,30 @@
     return n;
   }
 
+  // Eenvoudige opmaak: alinea's, regelovergangen, tussenkopjes (# of een vetgedrukte regel),
+  // *cursief* en **vet**. Al het andere blijft platte tekst.
+  function inline(target, line) {
+    line.split(/(\*\*[^*]+\*\*|\*[^*]+\*)/g).forEach((part) => {
+      if (/^\*\*[^*]+\*\*$/.test(part)) target.append(el("strong", null, part.slice(2, -2)));
+      else if (/^\*[^*]+\*$/.test(part)) target.append(el("em", null, part.slice(1, -1)));
+      else target.append(document.createTextNode(part));
+    });
+  }
   function renderParagraphs(node, text) {
-    node.replaceChildren(...text.split(/\n{2,}/).map((p) => {
-      const para = el("p");
-      // Alleen *cursief* en **vet** ondersteunen; de rest blijft platte tekst.
-      p.split(/(\*\*[^*]+\*\*|\*[^*]+\*)/g).forEach((part) => {
-        if (/^\*\*[^*]+\*\*$/.test(part)) para.append(el("strong", null, part.slice(2, -2)));
-        else if (/^\*[^*]+\*$/.test(part)) para.append(el("em", null, part.slice(1, -1)));
-        else para.append(document.createTextNode(part));
-      });
-      return para;
-    }));
+    const blocks = [];
+    for (const p of text.split(/\n{2,}/)) {
+      const lines = p.split("\n");
+      let para = null;
+      for (const raw of lines) {
+        const line = raw.trim();
+        const heading = line.match(/^#{1,4}\s+(.*)$/) || line.match(/^\*\*([^*]+)\*\*:?$/);
+        if (heading) { blocks.push(el("h3", "sub", heading[1].replace(/\*\*/g, ""))); para = null; continue; }
+        if (!line) continue;
+        if (!para) { para = el("p"); blocks.push(para); } else para.append(el("br"));
+        inline(para, line);
+      }
+    }
+    node.replaceChildren(...blocks);
   }
 
   function renderSources(container, sources) {
