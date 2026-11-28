@@ -44,8 +44,9 @@
     font: inherit; font-size: 15px; color: var(--ink-soft); background: none; border: 0;
     padding: 4px 2px; cursor: pointer; text-decoration: underline; text-underline-offset: 3px;
   }
-  main { flex: 1; overflow-y: auto; }
-  .column { max-width: 680px; margin: 0 auto; padding: 28px 20px 40px; }
+  main { flex: 1; overflow-y: auto; display: flex; flex-direction: column; }
+  .column { max-width: 680px; width: 100%; margin: 0 auto; padding: 28px 20px 40px; flex: 1 0 auto; }
+  .column.start { max-width: 860px; display: flex; flex-direction: column; }
 
   /* Calvijns tekst: serif, met een rode beginletter zoals in een oude druk */
   .answer { font-family: var(--serif); font-size: 19px; line-height: 1.68; margin: 0 0 8px; }
@@ -67,14 +68,35 @@
   }
   .question:first-child { margin-top: 0; }
 
-  .intro-note { color: var(--ink-soft); font-size: 15px; margin: 22px 0 0; }
-  .examples { list-style: none; padding: 0; margin: 26px 0 0; border-top: 1px solid var(--rule); }
-  .examples li { border-bottom: 1px solid var(--rule); }
+  /* Startpagina: als de titelpagina van een oude druk */
+  .hero { flex: 1; display: flex; flex-direction: column; justify-content: center; padding: 8px 0 12px; }
+  .title-page {
+    border: 1px solid var(--rubric); outline: 1px solid var(--rubric); outline-offset: 4px;
+    padding: 34px 32px 30px; text-align: center; margin: 6px 4px 0;
+  }
+  .title-page h2 {
+    font-family: var(--serif); font-weight: 400; margin: 0;
+    font-size: clamp(46px, 9vw, 84px); line-height: 1; letter-spacing: -.01em;
+  }
+  .title-page h2 .initial { color: var(--rubric); font-weight: 700; }
+  .title-page .sub {
+    font-family: var(--serif); font-style: italic; font-size: clamp(17px, 2.4vw, 20px);
+    color: var(--ink-soft); margin: 18px auto 0; max-width: 30em; line-height: 1.5;
+  }
+  .examples { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px 28px; margin: 40px 0 0; }
+  .examples h3 { font-size: 15px; font-weight: 600; margin: 0 0 4px; color: var(--rubric); }
+  .examples ul { list-style: none; padding: 0; margin: 0; }
+  .examples li { border-top: 1px solid var(--rule); }
   .examples button {
-    width: 100%; text-align: left; font: inherit; color: var(--ink); background: none;
-    border: 0; padding: 13px 2px; cursor: pointer;
+    width: 100%; text-align: left; font: inherit; font-size: 16px; line-height: 1.4; color: var(--ink);
+    background: none; border: 0; padding: 10px 0; cursor: pointer;
   }
   .examples button:hover { color: var(--rubric); }
+  .intro-note { color: var(--ink-soft); font-size: 14px; margin: 30px 0 0; text-align: center; }
+  @media (max-width: 720px) {
+    .examples { grid-template-columns: 1fr; gap: 22px; margin-top: 30px; }
+    .title-page { padding: 26px 18px 24px; }
+  }
 
   details.sources { margin: 4px 0 0; font-size: 15px; color: var(--ink-soft); }
   details.sources > summary { cursor: pointer; padding: 4px 0; width: fit-content; }
@@ -85,7 +107,8 @@
   details.sources blockquote {
     margin: 8px 0 4px; font-family: var(--serif); font-size: 16px; line-height: 1.6; color: var(--ink);
   }
-  .error { color: var(--rubric); font-size: 15px; }
+  .error, .notice { color: var(--rubric); font-size: 15px; }
+  .notice { color: var(--ink-soft); }
 
   footer { border-top: 1px solid var(--rule); background: var(--paper); }
   form { max-width: 680px; margin: 0 auto; padding: 12px 20px 6px; display: flex; gap: 10px; align-items: flex-end; }
@@ -121,19 +144,36 @@
 </header>
 
 <main id="scroll">
-  <div class="column" id="log">
-    <section id="intro">
-      <div class="answer">
-        <p>Wees gegroet. Ik ben Johannes Calvijn, of beter gezegd: een AI die antwoordt zoals ik dat zou doen, op grond van wat ik in mijn verklaringen over de Heilige Schrift heb geschreven.</p>
-        <p>Je mag me vragen naar een bijbeltekst, maar ook naar wat je bezighoudt: twijfel, gebed, lijden, Gods voorzienigheid. Ik zal je zo eerlijk mogelijk zeggen wat ik daarover leerde, en onder elk antwoord staat waar ik dat schreef.</p>
+  <div class="column start" id="log">
+    <section id="intro" class="hero">
+      <div class="title-page">
+        <h2><span class="initial">V</span>raag het Calvijn</h2>
+        <p class="sub">Uitleg van de Schrift en antwoord op je geloofsvragen, uit de bijbelverklaringen van Johannes Calvijn (1509–1564)</p>
       </div>
-      <p class="intro-note">Dit is een AI-chatbot, niet Calvijn zelf. Hij kan fouten maken en is geen vervanging voor een predikant of pastor. Lees belangrijke dingen na in de bronnen.</p>
-      <ul class="examples" aria-label="Voorbeeldvragen">
-        <li><button type="button">Hoe moet ik bidden als God lijkt te zwijgen?</button></li>
-        <li><button type="button">Hoe kan ik zeker weten dat ik een kind van God ben?</button></li>
-        <li><button type="button">Waarom laat God lijden toe in het leven van gelovigen?</button></li>
-        <li><button type="button">Wat bedoelt Paulus met Romeinen 8:28?</button></li>
-      </ul>
+      <div class="examples">
+        <div>
+          <h3>Een tekst uitleggen</h3>
+          <ul>
+            <li><button type="button">Wat bedoelt Paulus met Romeinen 8:28?</button></li>
+            <li><button type="button">Leg Johannes 3:16 uit.</button></li>
+          </ul>
+        </div>
+        <div>
+          <h3>Een hoofdstuk samenvatten</h3>
+          <ul>
+            <li><button type="button">Vat Psalm 23 samen.</button></li>
+            <li><button type="button">Waar gaat Hebreeën 11 over?</button></li>
+          </ul>
+        </div>
+        <div>
+          <h3>Een geloofsvraag</h3>
+          <ul>
+            <li><button type="button">Hoe moet ik bidden als God lijkt te zwijgen?</button></li>
+            <li><button type="button">Wat is het verschil tussen geloof en hoop?</button></li>
+          </ul>
+        </div>
+      </div>
+      <p class="intro-note">CalvijnBot is een AI, niet Calvijn zelf. Hij kan fouten maken: onder elk antwoord staan de passages waarop het berust.</p>
     </section>
   </div>
 </main>
@@ -226,7 +266,7 @@
     if (!text || busy) return;
     if (!API) { alert("De chat is nog niet gekoppeld aan de server."); return; }
     busy = true; send.disabled = true;
-    intro.remove();
+    intro.remove(); log.classList.remove("start");
     input.value = ""; autosize();
 
     log.append(el("div", "question", text));
@@ -238,7 +278,7 @@
     scrollDown(true);
 
     history.push({ role: "user", content: text });
-    let full = "", sources = [];
+    let full = "", sources = [], finished = false, truncated = false;
     try {
       const res = await fetch(API, {
         method: "POST",
@@ -262,11 +302,15 @@
           const data = JSON.parse((raw.match(/^data: (.*)$/m) || [])[1] || "{}");
           if (ev === "sources") sources = data;
           else if (ev === "delta") { full += data.text; renderParagraphs(answer, full); scrollDown(); }
+          else if (ev === "done") { finished = true; truncated = !!data.truncated; }
           else if (ev === "error") throw new Error(data.message);
         }
       }
       if (!full) throw new Error("Er kwam geen antwoord. Probeer het opnieuw.");
       history.push({ role: "assistant", content: full });
+      if (!finished || truncated) {
+        block.append(el("p", "notice", "Het antwoord is afgebroken voordat het af was. Typ \"ga verder\" om de rest te krijgen."));
+      }
       renderSources(block, sources);
     } catch (err) {
       history.pop();
