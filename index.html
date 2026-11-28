@@ -294,6 +294,7 @@
   const form = $("ask"), input = $("input"), send = $("send");
   let current = null;   // { id, title, updated, messages: [{ role, content, sources?, notice? }] }
   let busy = false;
+  let inflight = null;  // { controller } van de vraag die nu loopt
 
   function el(tag, cls, text) {
     const n = document.createElement(tag);
@@ -351,7 +352,11 @@
   $("scrim").onclick = closeSide;
 
   // ---------- Gesprekken ----------
+  // Loopt er nog een antwoord, stop dat dan netjes (het wordt bewaard zover het was).
+  function stopInflight() { if (inflight) inflight.controller.abort(); }
+
   function newChat() {
+    stopInflight();
     current = null;
     thread.replaceChildren($("welcome-tpl").content.cloneNode(true));
     thread.querySelectorAll(".suggestions button").forEach((b) => b.onclick = () => ask(b.textContent));
@@ -362,6 +367,7 @@
   }
 
   function openChat(id) {
+    stopInflight();
     const chat = store.get(id);
     if (!chat) return newChat();
     current = chat;
@@ -465,11 +471,14 @@
     if (!current) {
       current = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), title: text.slice(0, 60), updated: Date.now(), messages: [] };
     }
-    current.messages.push({ role: "user", content: text });
-    current.updated = Date.now();
-    store.save(current);
-    $("top-title").textContent = current.title;
-    history.replaceState(null, "", "#" + current.id);
+    const chat = current;            // dit gesprek, ook als de gebruiker intussen wisselt
+    const controller = new AbortController();
+    inflight = { controller };
+    chat.messages.push({ role: "user", content: text });
+    chat.updated = Date.now();
+    store.save(chat);
+    $("top-title").textContent = chat.title;
+    history.replaceState(null, "", "#" + chat.id);
     renderSidebar();
 
     addUser(text);
@@ -482,7 +491,8 @@
       const res = await fetch(API, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...account.authHeaders() },
-        body: JSON.stringify({ messages: current.messages.map(({ role, content }) => ({ role, content })) }),
+        body: JSON.stringify({ messages: chat.messages.map(({ role, content }) => ({ role, content })) }),
+        signal: controller.signal,
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
@@ -509,25 +519,33 @@
         }
       }
       if (!full) throw new Error("Er kwam geen antwoord. Probeer het opnieuw.");
-      const msg = { role: "assistant", content: full, sources };
-      if (!finished || truncated) {
-        msg.notice = "Het antwoord is afgebroken voordat het af was. Typ \"ga verder\" om de rest te krijgen.";
-        block.append(el("p", "notice", msg.notice));
-      }
-      current.messages.push(msg);
-      renderSources(block, sources);
     } catch (err) {
-      current.messages.pop();   // de vraag zonder antwoord niet bewaren
-      if (!full) answer.remove();
-      block.append(el("p", "error", err.message));
+      if (!controller.signal.aborted) {
+        if (!full) answer.remove();
+        block.append(el("p", "error", err.message));
+      }
     } finally {
-      answer.classList.remove("streaming", "waiting");
-      if (current.messages.length) { current.updated = Date.now(); store.save(current); }
-      else { store.remove(current.id); current = null; }
-      renderSidebar();
-      busy = false; updateSend();
-      input.focus();
-      scrollDown();
+      inflight = null;
+      busy = false;
+      try {
+        answer.classList.remove("streaming", "waiting");
+        if (full) {
+          const msg = { role: "assistant", content: full, sources };
+          if (!finished || truncated) {
+            msg.notice = "Het antwoord is afgebroken voordat het af was. Typ \"ga verder\" om de rest te krijgen.";
+            if (!controller.signal.aborted) block.append(el("p", "notice", msg.notice));
+          }
+          chat.messages.push(msg);
+          if (!controller.signal.aborted) renderSources(block, sources);
+        } else {
+          chat.messages.pop();   // de vraag zonder antwoord niet bewaren
+        }
+        if (chat.messages.length) { chat.updated = Date.now(); store.save(chat); }
+        else { store.remove(chat.id); if (current === chat) current = null; }
+        renderSidebar();
+      } catch (e) { console.error(e); }
+      updateSend();
+      if (current === chat) { input.focus(); scrollDown(); }
     }
   }
 
